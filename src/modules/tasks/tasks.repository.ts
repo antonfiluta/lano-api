@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, asc, count, eq, isNull, ne, sql, type SQL } from 'drizzle-orm';
 import { DRIZZLE } from '../../db/db.constants.js';
 import type { Db } from '../../db/db.types.js';
 import {
@@ -49,8 +49,6 @@ export interface CreateTaskValues {
   completedAt: Date | null;
 }
 
-// Отдельно от CreateTaskValues: hiddenAt нельзя задать при создании,
-// kanbanPosition/listPosition нельзя менять через generic-update (только через move).
 export interface UpdateTaskValues {
   title?: string;
   description?: string | null;
@@ -165,5 +163,262 @@ export class TasksRepository {
       .from(tasks)
       .where(and(eq(tasks.boardId, boardId), isNull(tasks.deletedAt)));
     return (row?.max ?? 0) + 1;
+  }
+
+  async changeStatus(
+    boardId: string,
+    taskId: string,
+    newStatus: TaskStatus,
+  ): Promise<PublicTask | 'same_status' | null> {
+    return this.db.transaction(async (tx) => {
+      const [task] = await tx
+        .select(publicTaskColumns)
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.id, taskId),
+            eq(tasks.boardId, boardId),
+            isNull(tasks.deletedAt),
+          ),
+        )
+        .limit(1);
+      if (!task) return null;
+      if (task.status === newStatus) return 'same_status';
+
+      // Дно новой колонки
+      const [maxRow] = await tx
+        .select({ max: sql<number | null>`max(${tasks.kanbanPosition})` })
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.boardId, boardId),
+            eq(tasks.status, newStatus),
+            isNull(tasks.deletedAt),
+            isNull(tasks.hiddenAt),
+          ),
+        );
+      const newPos = (maxRow?.max ?? 0) + 1;
+
+      // status + completedAt в ОДНОМ UPDATE — иначе CHECK упадёт
+      const completedAt = newStatus === 'completed' ? new Date() : null;
+
+      const [updated] = await tx
+        .update(tasks)
+        .set({ status: newStatus, completedAt, kanbanPosition: newPos })
+        .where(and(eq(tasks.id, taskId), eq(tasks.boardId, boardId)))
+        .returning(publicTaskColumns);
+      return updated;
+    });
+  }
+
+  async move(
+    boardId: string,
+    taskId: string,
+    dto: {
+      status: TaskStatus;
+      afterTaskId?: string | null;
+      beforeTaskId?: string | null;
+    },
+  ): Promise<
+    PublicTask | 'self_reference' | 'invalid_order' | 'neighbor_invalid' | null
+  > {
+    return this.db.transaction(async (tx) => {
+      const [task] = await tx
+        .select(publicTaskColumns)
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.id, taskId),
+            eq(tasks.boardId, boardId),
+            isNull(tasks.deletedAt),
+          ),
+        )
+        .limit(1);
+      if (!task) return null;
+
+      if (dto.afterTaskId === taskId || dto.beforeTaskId === taskId) {
+        return 'self_reference';
+      }
+
+      // Читаем соседей (их kanbanPosition в целевой колонке)
+      let afterPos: number | null = null;
+      let beforePos: number | null = null;
+
+      if (dto.afterTaskId) {
+        const [row] = await tx
+          .select({ pos: tasks.kanbanPosition })
+          .from(tasks)
+          .where(
+            and(
+              eq(tasks.id, dto.afterTaskId),
+              eq(tasks.boardId, boardId),
+              eq(tasks.status, dto.status),
+              isNull(tasks.deletedAt),
+              isNull(tasks.hiddenAt),
+            ),
+          )
+          .limit(1);
+        if (!row) return 'neighbor_invalid';
+        afterPos = row.pos;
+      }
+      if (dto.beforeTaskId) {
+        const [row] = await tx
+          .select({ pos: tasks.kanbanPosition })
+          .from(tasks)
+          .where(
+            and(
+              eq(tasks.id, dto.beforeTaskId),
+              eq(tasks.boardId, boardId),
+              eq(tasks.status, dto.status),
+              isNull(tasks.deletedAt),
+              isNull(tasks.hiddenAt),
+            ),
+          )
+          .limit(1);
+        if (!row) return 'neighbor_invalid';
+        beforePos = row.pos;
+      }
+
+      if (afterPos !== null && beforePos !== null && afterPos >= beforePos) {
+        return 'invalid_order';
+      }
+
+      // Если gap слишком маленький — rebalance колонки и перечитываем соседей
+      if (
+        afterPos !== null &&
+        beforePos !== null &&
+        beforePos - afterPos < 1e-6
+      ) {
+        const rebalanced = await this.rebalanceColumn(tx, boardId, dto.status);
+        // Находим новые позиции соседей в rebalanced массиве
+        const ids = rebalanced.map((r) => r.id);
+        const afterIdx = dto.afterTaskId ? ids.indexOf(dto.afterTaskId) : -1;
+        const beforeIdx = dto.beforeTaskId ? ids.indexOf(dto.beforeTaskId) : -1;
+        afterPos = afterIdx >= 0 ? afterIdx + 1 : null;
+        beforePos = beforeIdx >= 0 ? beforeIdx + 1 : null;
+      }
+
+      // Вычисляем новую позицию
+      let newPos: number;
+      if (afterPos === null && beforePos === null) {
+        // В конец колонки (исключая себя — если уже в этой колонке)
+        const [maxRow] = await tx
+          .select({ max: sql<number | null>`max(${tasks.kanbanPosition})` })
+          .from(tasks)
+          .where(
+            and(
+              eq(tasks.boardId, boardId),
+              eq(tasks.status, dto.status),
+              isNull(tasks.deletedAt),
+              isNull(tasks.hiddenAt),
+              ne(tasks.id, taskId),
+            ),
+          );
+        newPos = (maxRow?.max ?? 0) + 1;
+      } else if (afterPos === null) {
+        newPos = beforePos! / 2; // в начало
+      } else if (beforePos === null) {
+        newPos = afterPos + 1; // после afterTask (в конец, но конкретно после него)
+      } else {
+        newPos = (afterPos + beforePos) / 2; // между
+      }
+
+      // completedAt — если статус меняется
+      const completedAt =
+        dto.status === task.status
+          ? task.completedAt // не трогаем
+          : dto.status === 'completed'
+            ? new Date()
+            : null;
+
+      const [updated] = await tx
+        .update(tasks)
+        .set({ status: dto.status, kanbanPosition: newPos, completedAt })
+        .where(and(eq(tasks.id, taskId), eq(tasks.boardId, boardId)))
+        .returning(publicTaskColumns);
+      return updated;
+    });
+  }
+
+  private async rebalanceColumn(
+    tx: Parameters<Parameters<typeof this.db.transaction>[0]>[0],
+    boardId: string,
+    status: TaskStatus,
+  ): Promise<Array<{ id: string; kanbanPosition: number }>> {
+    const all = await tx
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.boardId, boardId),
+          eq(tasks.status, status),
+          isNull(tasks.deletedAt),
+          isNull(tasks.hiddenAt),
+        ),
+      )
+      .orderBy(asc(tasks.kanbanPosition));
+
+    const result: Array<{ id: string; kanbanPosition: number }> = [];
+    for (let i = 0; i < all.length; i++) {
+      await tx
+        .update(tasks)
+        .set({ kanbanPosition: i + 1 })
+        .where(eq(tasks.id, all[i].id));
+      result.push({ id: all[i].id, kanbanPosition: i + 1 });
+    }
+    return result;
+  }
+
+  async stats(
+    boardId: string,
+  ): Promise<{ byStatus: Record<string, number>; total: number }> {
+    const rows = await this.db
+      .select({ status: tasks.status, count: count() })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.boardId, boardId),
+          isNull(tasks.deletedAt),
+          isNull(tasks.hiddenAt),
+        ),
+      )
+      .groupBy(tasks.status);
+
+    const byStatus: Record<string, number> = {
+      'to-do': 0,
+      'in-progress': 0,
+      completed: 0,
+    };
+    for (const row of rows) byStatus[row.status] = row.count;
+    const total = Object.values(byStatus).reduce((sum, n) => sum + n, 0);
+    return { byStatus, total };
+  }
+
+  async statsForUser(
+    boardId: string,
+    userId: string,
+  ): Promise<{ byStatus: Record<string, number>; total: number }> {
+    // Ровно та выборка, под которую создан tasks_credited_status_idx
+    const rows = await this.db
+      .select({ status: tasks.status, count: count() })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.boardId, boardId),
+          eq(tasks.creditedUserId, userId),
+          isNull(tasks.deletedAt),
+          isNull(tasks.hiddenAt),
+        ),
+      )
+      .groupBy(tasks.status);
+
+    const byStatus: Record<string, number> = {
+      'to-do': 0,
+      'in-progress': 0,
+      completed: 0,
+    };
+    for (const row of rows) byStatus[row.status] = row.count;
+    const total = Object.values(byStatus).reduce((sum, n) => sum + n, 0);
+    return { byStatus, total };
   }
 }

@@ -6,10 +6,13 @@ import {
 import { BoardPermissionsService } from '../boards/board-permissions.service.js';
 import { TasksRepository, type PublicTask } from './tasks.repository.js';
 import type {
+  ChangeStatusDto,
   CreateTaskDto,
   ListTasksQueryDto,
+  MoveTaskDto,
   UpdateTaskDto,
 } from './tasks.schemas.js';
+import { UsersRepository } from '../users/users.repository.js';
 
 const taskNotFound = () =>
   new NotFoundException({ code: 'TASK_NOT_FOUND', message: 'Task not found' });
@@ -19,6 +22,7 @@ export class TasksService {
   constructor(
     private readonly tasks: TasksRepository,
     private readonly perms: BoardPermissionsService,
+    private readonly users: UsersRepository,
   ) {}
 
   async create(
@@ -109,5 +113,72 @@ export class TasksService {
     });
     if (!task) throw taskNotFound();
     return task;
+  }
+
+  async changeStatus(
+    boardId: string,
+    taskId: string,
+    dto: ChangeStatusDto,
+  ): Promise<PublicTask> {
+    const result = await this.tasks.changeStatus(boardId, taskId, dto.status);
+    if (result === null) throw taskNotFound();
+    if (result === 'same_status') {
+      // Идемпотентность: возвращаем как есть
+      return this.findOne(boardId, taskId);
+    }
+    return result;
+  }
+
+  async move(
+    boardId: string,
+    taskId: string,
+    dto: MoveTaskDto,
+  ): Promise<PublicTask> {
+    const result = await this.tasks.move(boardId, taskId, {
+      status: dto.status,
+      afterTaskId: dto.afterTaskId ?? null,
+      beforeTaskId: dto.beforeTaskId ?? null,
+    });
+    if (result === null) throw taskNotFound();
+    if (result === 'self_reference') {
+      throw new BadRequestException({
+        code: 'SELF_REFERENCE',
+        message: 'afterTaskId/beforeTaskId cannot reference the task itself',
+      });
+    }
+    if (result === 'invalid_order') {
+      throw new BadRequestException({
+        code: 'INVALID_ORDER',
+        message: 'afterTask must come before beforeTask in the target column',
+      });
+    }
+    if (result === 'neighbor_invalid') {
+      throw new BadRequestException({
+        code: 'NEIGHBOR_INVALID',
+        message: 'Neighbor task does not exist in the target column',
+      });
+    }
+    return result;
+  }
+
+  boardStats(boardId: string) {
+    return this.tasks.stats(boardId);
+  }
+
+  async userStats(boardId: string, userId: string) {
+    // Проверяем, что user существует и не удалён
+    const role = await this.perms.getRole(userId, boardId);
+    if (!role) {
+      // Не член — но может быть просто не назначен ни на одну задачу
+      // Считаем: если вообще не пользователь системы — 404
+      const user = await this.users.findById(userId);
+      if (!user) {
+        throw new NotFoundException({
+          code: 'USER_NOT_FOUND',
+          message: 'User not found',
+        });
+      }
+    }
+    return this.tasks.statsForUser(boardId, userId);
   }
 }
