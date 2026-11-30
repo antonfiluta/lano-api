@@ -11,12 +11,11 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
+import { uuidPipe } from '../../common/pipes/uuid.pipe.js';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 import type { AuthUser } from '../../common/types/auth-user.js';
-import {
-  BoardRoleGuard,
-  RequireBoardRole,
-} from '../boards/board-role.guard.js';
+import { RequireBoardAction } from '../boards/board-role.decorators.js';
+import { BoardRoleGuard } from '../boards/board-role.guard.js';
 import {
   createTaskSchema,
   listTasksQuerySchema,
@@ -29,25 +28,25 @@ import {
 } from './tasks.schemas.js';
 import { TasksService } from './tasks.service.js';
 
-@Controller('boards/:boardId/tasks')
+@Controller('boards/:id/tasks')
 @UseGuards(BoardRoleGuard)
 export class TasksController {
   constructor(private readonly tasks: TasksService) {}
 
   @Post()
-  @RequireBoardRole('member')
+  @RequireBoardAction('task:create')
   create(
     @CurrentUser() user: AuthUser,
-    @Param('boardId') boardId: string,
+    @Param('id', uuidPipe) boardId: string,
     @Body(new ZodValidationPipe(createTaskSchema)) dto: CreateTaskDto,
   ) {
     return this.tasks.create(user.id, boardId, dto);
   }
 
   @Get()
-  @RequireBoardRole('member')
+  @RequireBoardAction('task:read')
   list(
-    @Param('boardId') boardId: string,
+    @Param('id', uuidPipe) boardId: string,
     @Query(new ZodValidationPipe(listTasksQuerySchema))
     filters: ListTasksQueryDto,
   ) {
@@ -55,26 +54,29 @@ export class TasksController {
   }
 
   @Get(':taskId')
-  @RequireBoardRole('member')
-  findOne(@Param('boardId') boardId: string, @Param('taskId') taskId: string) {
+  @RequireBoardAction('task:read')
+  findOne(
+    @Param('id', uuidPipe) boardId: string,
+    @Param('taskId', uuidPipe) taskId: string,
+  ) {
     return this.tasks.findOne(boardId, taskId);
   }
 
   @Patch(':taskId')
-  @RequireBoardRole('member')
+  @RequireBoardAction('task:update')
   update(
-    @Param('boardId') boardId: string,
-    @Param('taskId') taskId: string,
+    @Param('id', uuidPipe) boardId: string,
+    @Param('taskId', uuidPipe) taskId: string,
     @Body(new ZodValidationPipe(updateTaskSchema)) dto: UpdateTaskDto,
   ) {
     return this.tasks.update(boardId, taskId, dto);
   }
 
   @Patch(':taskId/hidden')
-  @RequireBoardRole('moderator')
+  @RequireBoardAction('task:hide')
   setHidden(
-    @Param('boardId') boardId: string,
-    @Param('taskId') taskId: string,
+    @Param('id', uuidPipe) boardId: string,
+    @Param('taskId', uuidPipe) taskId: string,
     @Body(new ZodValidationPipe(setHiddenSchema)) dto: SetHiddenDto,
   ) {
     return this.tasks.setHidden(boardId, taskId, dto.hidden);
@@ -82,10 +84,10 @@ export class TasksController {
 
   @Delete(':taskId')
   @HttpCode(204)
-  @RequireBoardRole('member')
+  @RequireBoardAction('task:delete')
   async remove(
-    @Param('boardId') boardId: string,
-    @Param('taskId') taskId: string,
+    @Param('id', uuidPipe) boardId: string,
+    @Param('taskId', uuidPipe) taskId: string,
   ): Promise<void> {
     await this.tasks.softDelete(boardId, taskId);
   }

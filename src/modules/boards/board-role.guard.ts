@@ -3,19 +3,16 @@ import {
   ExecutionContext,
   Injectable,
   NotFoundException,
-  SetMetadata,
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import type { AuthedRequest } from '../../common/types/auth-user.js';
+import { z } from 'zod';
+import type { BoardAction } from './board-permissions.js';
+import { BoardPermissionsService } from './board-permissions.service.js';
 import {
-  BoardPermissionsService,
-  type BoardRole,
-} from './board-permissions.service.js';
-
-export const BOARD_ROLE_KEY = 'board-role';
-export const RequireBoardRole = (role: BoardRole) =>
-  SetMetadata(BOARD_ROLE_KEY, role);
+  BOARD_ACTION_KEY,
+  type BoardRequest,
+} from './board-role.decorators.js';
 
 @Injectable()
 export class BoardRoleGuard implements CanActivate {
@@ -25,23 +22,13 @@ export class BoardRoleGuard implements CanActivate {
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const required = this.reflector.get<BoardRole | undefined>(
-      BOARD_ROLE_KEY,
+    const action = this.reflector.get<BoardAction | undefined>(
+      BOARD_ACTION_KEY,
       context.getHandler(),
     );
-    if (!required) return true;
+    if (!action) return true;
 
-    const request = context.switchToHttp().getRequest<AuthedRequest>();
-
-    const rawId = request.params?.boardId ?? request.params?.id;
-    const boardId = Array.isArray(rawId) ? rawId[0] : rawId;
-
-    if (!boardId) {
-      throw new NotFoundException({
-        code: 'BOARD_NOT_FOUND',
-        message: 'Board not found',
-      });
-    }
+    const request = context.switchToHttp().getRequest<BoardRequest>();
     if (!request.user) {
       throw new UnauthorizedException({
         code: 'UNAUTHORIZED',
@@ -49,7 +36,19 @@ export class BoardRoleGuard implements CanActivate {
       });
     }
 
-    await this.perms.assertAtLeast(request.user.id, boardId, required);
+    const parsed = z.uuid().safeParse(request.params?.id);
+    if (!parsed.success) {
+      throw new NotFoundException({
+        code: 'BOARD_NOT_FOUND',
+        message: 'Board not found',
+      });
+    }
+
+    request.boardRole = await this.perms.assertCan(
+      request.user.id,
+      parsed.data,
+      action,
+    );
     return true;
   }
 }

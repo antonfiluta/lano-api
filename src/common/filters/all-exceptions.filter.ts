@@ -39,6 +39,11 @@ const PG_ERRORS: Record<
     code: 'CONSTRAINT_ERROR',
     message: 'Data violates a rule',
   },
+  '22P02': {
+    status: HttpStatus.BAD_REQUEST,
+    code: 'INVALID_INPUT',
+    message: 'Invalid value format',
+  },
 };
 
 // Drizzle wraps the real pg error inside `cause`, so we walk the chain.

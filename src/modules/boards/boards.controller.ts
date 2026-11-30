@@ -10,24 +10,30 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CurrentUser } from '../../common/decorators/current-user.decorator.js';
+import { uuidPipe } from '../../common/pipes/uuid.pipe.js';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 import type { AuthUser } from '../../common/types/auth-user.js';
-import { BoardRoleGuard, RequireBoardRole } from './board-role.guard.js';
-import { BoardsService } from './boards.service.js';
+import type { BoardRole } from './board-permissions.js';
+import {
+  CurrentBoardRole,
+  RequireBoardAction,
+} from './board-role.decorators.js';
+import { BoardRoleGuard } from './board-role.guard.js';
 import {
   addMemberSchema,
   changeRoleSchema,
   createBoardSchema,
-  updateBoardSchema,
-  transferOwnershipSchema,
   setFavoriteSchema,
-  type ChangeRoleDto,
-  type UpdateBoardDto,
-  type CreateBoardDto,
+  transferOwnershipSchema,
+  updateBoardSchema,
   type AddMemberDto,
-  type TransferOwnershipDto,
+  type ChangeRoleDto,
+  type CreateBoardDto,
   type SetFavoriteDto,
+  type TransferOwnershipDto,
+  type UpdateBoardDto,
 } from './boards.schemas.js';
+import { BoardsService } from './boards.service.js';
 
 @Controller('boards')
 @UseGuards(BoardRoleGuard)
@@ -48,15 +54,15 @@ export class BoardsController {
   }
 
   @Get(':id')
-  @RequireBoardRole('member')
-  findOne(@Param('id') id: string) {
+  @RequireBoardAction('board:read')
+  findOne(@Param('id', uuidPipe) id: string) {
     return this.boards.findOne(id);
   }
 
   @Patch(':id')
-  @RequireBoardRole('moderator')
+  @RequireBoardAction('board:update')
   update(
-    @Param('id') id: string,
+    @Param('id', uuidPipe) id: string,
     @Body(new ZodValidationPipe(updateBoardSchema)) dto: UpdateBoardDto,
   ) {
     return this.boards.update(id, dto);
@@ -64,64 +70,66 @@ export class BoardsController {
 
   @Delete(':id')
   @HttpCode(204)
-  @RequireBoardRole('owner')
-  async remove(@Param('id') id: string): Promise<void> {
-    await this.boards.remove(id);
+  @RequireBoardAction('board:delete')
+  remove(@Param('id', uuidPipe) id: string): Promise<void> {
+    return this.boards.remove(id);
   }
 
   @Get(':id/members')
-  @RequireBoardRole('member')
-  listMembers(@Param('id') id: string) {
+  @RequireBoardAction('board:read')
+  listMembers(@Param('id', uuidPipe) id: string) {
     return this.boards.listMembers(id);
   }
 
   @Post(':id/members')
-  @RequireBoardRole('moderator')
+  @RequireBoardAction('member:invite')
   addMember(
-    @Param('id') id: string,
+    @Param('id', uuidPipe) id: string,
     @Body(new ZodValidationPipe(addMemberSchema)) dto: AddMemberDto,
   ) {
     return this.boards.addMember(id, dto);
   }
 
   @Patch(':id/members/:userId/role')
-  @RequireBoardRole('owner')
+  @RequireBoardAction('member:changeRole')
   changeRole(
-    @Param('id') id: string,
-    @Param('userId') userId: string,
+    @Param('id', uuidPipe) id: string,
+    @Param('userId', uuidPipe) userId: string,
     @Body(new ZodValidationPipe(changeRoleSchema)) dto: ChangeRoleDto,
   ) {
     return this.boards.changeRole(id, userId, dto);
   }
 
+  // Any member may call it (leaving the board). The service checks who removes whom.
   @Delete(':id/members/:userId')
   @HttpCode(204)
-  @RequireBoardRole('member')
-  async removeMember(
+  @RequireBoardAction('board:read')
+  removeMember(
     @CurrentUser() user: AuthUser,
-    @Param('id') id: string,
-    @Param('userId') userId: string,
+    @CurrentBoardRole() role: BoardRole,
+    @Param('id', uuidPipe) id: string,
+    @Param('userId', uuidPipe) userId: string,
   ): Promise<void> {
-    await this.boards.removeMember(user.id, id, userId);
+    return this.boards.removeMember(user.id, role, id, userId);
   }
 
   @Post(':id/transfer-ownership')
   @HttpCode(204)
-  @RequireBoardRole('owner')
-  async transferOwnership(
+  @RequireBoardAction('board:transferOwnership')
+  transferOwnership(
     @CurrentUser() user: AuthUser,
-    @Param('id') id: string,
+    @Param('id', uuidPipe) id: string,
     @Body(new ZodValidationPipe(transferOwnershipSchema))
     dto: TransferOwnershipDto,
   ): Promise<void> {
-    await this.boards.transferOwnership(user.id, id, dto);
+    return this.boards.transferOwnership(user.id, id, dto);
   }
 
   @Patch(':id/favorite')
-  @RequireBoardRole('member')
+  @RequireBoardAction('board:read')
   setFavorite(
     @CurrentUser() user: AuthUser,
-    @Param('id') id: string,
+    @Param('id', uuidPipe) id: string,
     @Body(new ZodValidationPipe(setFavoriteSchema)) dto: SetFavoriteDto,
   ) {
     return this.boards.setFavorite(user.id, id, dto);

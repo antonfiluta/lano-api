@@ -1,15 +1,9 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Inject,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
-import { and, desc, eq, isNull, ne } from 'drizzle-orm';
+import { Inject, Injectable } from '@nestjs/common';
+import { and, asc, desc, eq, isNull, ne } from 'drizzle-orm';
 import { DRIZZLE } from '../../db/db.constants.js';
 import type { Db } from '../../db/db.types.js';
 import { boardMembers, boards, users } from '../../db/schema/index.js';
-import type { BoardRole } from './board-permissions.service.js';
+import type { BoardRole } from './board-permissions.js';
 
 const publicBoardColumns = {
   id: boards.id,
@@ -24,11 +18,13 @@ const publicBoardColumns = {
 export type PublicBoard = {
   [K in keyof typeof publicBoardColumns]: (typeof boards.$inferSelect)[K];
 };
-
 export type BoardWithRole = PublicBoard & {
   role: BoardRole;
   isFavorite: boolean;
 };
+
+export type ChangeRoleResult = 'updated' | 'not_found' | 'is_owner';
+export type TransferResult = 'ok' | 'target_not_member' | 'not_owner';
 
 @Injectable()
 export class BoardsRepository {
@@ -37,7 +33,7 @@ export class BoardsRepository {
   async createWithOwner(
     values: { title: string; description: string },
     ownerId: string,
-  ): Promise<PublicBoard> {
+  ): Promise<BoardWithRole> {
     return this.db.transaction(async (tx) => {
       const [board] = await tx
         .insert(boards)
@@ -46,7 +42,7 @@ export class BoardsRepository {
       await tx
         .insert(boardMembers)
         .values({ boardId: board.id, userId: ownerId, role: 'owner' });
-      return board;
+      return { ...board, role: 'owner' as const, isFavorite: false };
     });
   }
 
@@ -59,8 +55,8 @@ export class BoardsRepository {
     return board ?? null;
   }
 
-  async findManyByUser(userId: string): Promise<BoardWithRole[]> {
-    const rows = await this.db
+  findManyByUser(userId: string): Promise<BoardWithRole[]> {
+    return this.db
       .select({
         ...publicBoardColumns,
         role: boardMembers.role,
@@ -70,69 +66,61 @@ export class BoardsRepository {
       .innerJoin(boardMembers, eq(boardMembers.boardId, boards.id))
       .where(and(eq(boardMembers.userId, userId), isNull(boards.deletedAt)))
       .orderBy(desc(boards.updatedAt));
-    return rows as BoardWithRole[];
   }
 
   async update(
     id: string,
     values: { title?: string; icon?: string; description?: string },
-  ): Promise<PublicBoard> {
+  ): Promise<PublicBoard | null> {
     const [board] = await this.db
       .update(boards)
       .set(values)
       .where(and(eq(boards.id, id), isNull(boards.deletedAt)))
       .returning(publicBoardColumns);
-    if (!board) {
-      throw new NotFoundException({
-        code: 'BOARD_NOT_FOUND',
-        message: 'Board not found',
-      });
-    }
-    return board;
+    return board ?? null;
   }
 
-  async softDelete(id: string): Promise<void> {
+  async softDelete(id: string): Promise<boolean> {
     const rows = await this.db
       .update(boards)
       .set({ deletedAt: new Date() })
       .where(and(eq(boards.id, id), isNull(boards.deletedAt)))
       .returning({ id: boards.id });
-    if (rows.length === 0) {
-      throw new NotFoundException({
-        code: 'BOARD_NOT_FOUND',
-        message: 'Board not found',
-      });
-    }
+    return rows.length === 1;
   }
 
+  // Duplicate member -> Postgres 23505 -> the filter returns 409
   async addMember(
     boardId: string,
     userId: string,
-    role: 'moderator' | 'member',
-  ): Promise<void> {
-    await this.db.insert(boardMembers).values({ boardId, userId, role });
+    role: Exclude<BoardRole, 'owner'>,
+  ) {
+    const [member] = await this.db
+      .insert(boardMembers)
+      .values({ boardId, userId, role })
+      .returning({
+        userId: boardMembers.userId,
+        role: boardMembers.role,
+        joinedAt: boardMembers.joinedAt,
+      });
+    return member;
   }
 
-  async removeMember(boardId: string, userId: string): Promise<void> {
+  async removeMember(boardId: string, userId: string): Promise<boolean> {
     const rows = await this.db
       .delete(boardMembers)
       .where(
         and(eq(boardMembers.boardId, boardId), eq(boardMembers.userId, userId)),
       )
       .returning({ userId: boardMembers.userId });
-    if (rows.length === 0) {
-      throw new NotFoundException({
-        code: 'MEMBER_NOT_FOUND',
-        message: 'Member not found',
-      });
-    }
+    return rows.length === 1;
   }
 
   async changeRole(
     boardId: string,
     userId: string,
-    role: 'moderator' | 'member',
-  ): Promise<void> {
+    role: Exclude<BoardRole, 'owner'>,
+  ): Promise<ChangeRoleResult> {
     const updated = await this.db
       .update(boardMembers)
       .set({ role })
@@ -144,8 +132,7 @@ export class BoardsRepository {
         ),
       )
       .returning({ userId: boardMembers.userId });
-
-    if (updated.length === 1) return;
+    if (updated.length === 1) return 'updated';
 
     const [existing] = await this.db
       .select({ role: boardMembers.role })
@@ -154,33 +141,15 @@ export class BoardsRepository {
         and(eq(boardMembers.boardId, boardId), eq(boardMembers.userId, userId)),
       )
       .limit(1);
-
-    if (!existing) {
-      throw new NotFoundException({
-        code: 'MEMBER_NOT_FOUND',
-        message: 'Member not found',
-      });
-    }
-    throw new ForbiddenException({
-      code: 'CANNOT_CHANGE_OWNER_ROLE',
-      message: 'Use transfer-ownership to change the owner',
-    });
+    return existing ? 'is_owner' : 'not_found';
   }
 
   async transferOwnership(
     boardId: string,
     fromUserId: string,
     toUserId: string,
-  ): Promise<void> {
-    if (fromUserId === toUserId) {
-      throw new BadRequestException({
-        code: 'ALREADY_OWNER',
-        message: 'You are already the owner',
-      });
-    }
-
-    await this.db.transaction(async (tx) => {
-      // 1. Новый owner должен уже быть участником — никаких «незнакомцев» в owner'ах.
+  ): Promise<TransferResult> {
+    return this.db.transaction(async (tx) => {
       const [target] = await tx
         .select({ userId: boardMembers.userId })
         .from(boardMembers)
@@ -191,16 +160,9 @@ export class BoardsRepository {
           ),
         )
         .limit(1);
-      if (!target) {
-        throw new BadRequestException({
-          code: 'USER_NOT_MEMBER',
-          message: 'Target user must already be a member of this board',
-        });
-      }
+      if (!target) return 'target_not_member';
 
-      // 2. СНАЧАЛА понижаем текущего owner'а.
-      //    Если поменять порядок — 2-й UPDATE нарушит board_single_owner_idx (два owner'а → 23505).
-      await tx
+      const demoted = await tx
         .update(boardMembers)
         .set({ role: 'moderator' })
         .where(
@@ -209,9 +171,10 @@ export class BoardsRepository {
             eq(boardMembers.userId, fromUserId),
             eq(boardMembers.role, 'owner'),
           ),
-        );
+        )
+        .returning({ userId: boardMembers.userId });
+      if (demoted.length !== 1) return 'not_owner';
 
-      // 3. Теперь повышаем нового owner'а — partial unique уже свободен.
       await tx
         .update(boardMembers)
         .set({ role: 'owner' })
@@ -221,6 +184,7 @@ export class BoardsRepository {
             eq(boardMembers.userId, toUserId),
           ),
         );
+      return 'ok';
     });
   }
 
@@ -228,7 +192,7 @@ export class BoardsRepository {
     boardId: string,
     userId: string,
     isFavorite: boolean,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const rows = await this.db
       .update(boardMembers)
       .set({ isFavorite })
@@ -236,20 +200,14 @@ export class BoardsRepository {
         and(eq(boardMembers.boardId, boardId), eq(boardMembers.userId, userId)),
       )
       .returning({ userId: boardMembers.userId });
-    if (rows.length === 0) {
-      throw new NotFoundException({
-        code: 'MEMBER_NOT_FOUND',
-        message: 'Member not found',
-      });
-    }
+    return rows.length === 1;
   }
 
-  async listMembers(boardId: string) {
+  listMembers(boardId: string) {
     return this.db
       .select({
         userId: boardMembers.userId,
         role: boardMembers.role,
-        isFavorite: boardMembers.isFavorite,
         joinedAt: boardMembers.joinedAt,
         name: users.name,
         email: users.email,
@@ -257,6 +215,7 @@ export class BoardsRepository {
       })
       .from(boardMembers)
       .innerJoin(users, eq(users.id, boardMembers.userId))
-      .where(and(eq(boardMembers.boardId, boardId), isNull(users.deletedAt)));
+      .where(and(eq(boardMembers.boardId, boardId), isNull(users.deletedAt)))
+      .orderBy(asc(boardMembers.joinedAt));
   }
 }

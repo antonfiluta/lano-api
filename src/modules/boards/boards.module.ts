@@ -4,8 +4,10 @@ import { BoardRoleGuard } from './board-role.guard.js';
 import { BoardsController } from './boards.controller.js';
 import { BoardsRepository } from './boards.repository.js';
 import { BoardsService } from './boards.service.js';
+import { UsersModule } from '../users/users.module.js';
 
 @Module({
+  imports: [UsersModule],
   controllers: [BoardsController],
   providers: [
     BoardsRepository,

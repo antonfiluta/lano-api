@@ -25,7 +25,7 @@ export const updateTaskSchema = z
     dueDate: z.iso.date().nullable().optional(),
   })
   .strict()
-  .refine((data) => Object.keys(data).length > 0, {
+  .refine((d) => Object.keys(d).length > 0, {
     message: 'At least one field must be provided',
   });
 
@@ -37,11 +37,7 @@ export const listTasksQuerySchema = z
   })
   .strict();
 
-export const setHiddenSchema = z
-  .object({
-    hidden: z.boolean(),
-  })
-  .strict();
+export const setHiddenSchema = z.object({ hidden: z.boolean() }).strict();
 
 export type CreateTaskDto = z.infer<typeof createTaskSchema>;
 export type UpdateTaskDto = z.infer<typeof updateTaskSchema>;

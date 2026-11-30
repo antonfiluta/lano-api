@@ -7,15 +7,12 @@ import {
 import { and, eq, isNull } from 'drizzle-orm';
 import { DRIZZLE } from '../../db/db.constants.js';
 import type { Db } from '../../db/db.types.js';
-import { boardMembers, boardRolesEnum, boards } from '../../db/schema/index.js';
-
-export type BoardRole = (typeof boardRolesEnum.enumValues)[number];
-
-export const ROLE_LEVEL: Record<BoardRole, number> = {
-  owner: 3,
-  moderator: 2,
-  member: 1,
-};
+import { boardMembers, boards } from '../../db/schema/index.js';
+import {
+  meetsMinRole,
+  type BoardAction,
+  type BoardRole,
+} from './board-permissions.js';
 
 @Injectable()
 export class BoardPermissionsService {
@@ -34,13 +31,13 @@ export class BoardPermissionsService {
         ),
       )
       .limit(1);
-    return (row?.role as BoardRole | undefined) ?? null;
+    return row?.role ?? null;
   }
 
-  async assertAtLeast(
+  async assertCan(
     userId: string,
     boardId: string,
-    minRole: BoardRole,
+    action: BoardAction,
   ): Promise<BoardRole> {
     const role = await this.getRole(userId, boardId);
     if (!role) {
@@ -49,16 +46,12 @@ export class BoardPermissionsService {
         message: 'Board not found',
       });
     }
-    if (ROLE_LEVEL[role] < ROLE_LEVEL[minRole]) {
+    if (!meetsMinRole(role, action)) {
       throw new ForbiddenException({
         code: 'FORBIDDEN_ROLE',
-        message: `Requires ${minRole} or higher`,
+        message: 'Not enough rights',
       });
     }
     return role;
-  }
-
-  roleRank(role: BoardRole): number {
-    return ROLE_LEVEL[role];
   }
 }

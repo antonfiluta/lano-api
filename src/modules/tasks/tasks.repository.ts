@@ -1,4 +1,4 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { DRIZZLE } from '../../db/db.constants.js';
 import type { Db } from '../../db/db.types.js';
@@ -9,8 +9,8 @@ import {
 } from '../../db/schema/index.js';
 import type { ListTasksQueryDto } from './tasks.schemas.js';
 
-type TaskStatus = (typeof taskStatusEnum.enumValues)[number];
-type TaskPriority = (typeof taskPriorityEnum.enumValues)[number];
+export type TaskStatus = (typeof taskStatusEnum.enumValues)[number];
+export type TaskPriority = (typeof taskPriorityEnum.enumValues)[number];
 
 const publicTaskColumns = {
   id: tasks.id,
@@ -49,17 +49,15 @@ export interface CreateTaskValues {
   completedAt: Date | null;
 }
 
+// Отдельно от CreateTaskValues: hiddenAt нельзя задать при создании,
+// kanbanPosition/listPosition нельзя менять через generic-update (только через move).
 export interface UpdateTaskValues {
   title?: string;
   description?: string | null;
-  status?: TaskStatus;
   priority?: TaskPriority;
   assigneeId?: string | null;
   dueDate?: string | null;
   hiddenAt?: Date | null;
-  completedAt?: Date | null;
-  kanbanPosition?: number;
-  listPosition?: number;
 }
 
 @Injectable()
@@ -89,7 +87,7 @@ export class TasksRepository {
     return task ?? null;
   }
 
-  async findManyByBoard(
+  findManyByBoard(
     boardId: string,
     filters: ListTasksQueryDto,
   ): Promise<PublicTask[]> {
@@ -113,7 +111,7 @@ export class TasksRepository {
     boardId: string,
     taskId: string,
     values: UpdateTaskValues,
-  ): Promise<PublicTask> {
+  ): Promise<PublicTask | null> {
     const [task] = await this.db
       .update(tasks)
       .set(values)
@@ -125,16 +123,10 @@ export class TasksRepository {
         ),
       )
       .returning(publicTaskColumns);
-    if (!task) {
-      throw new NotFoundException({
-        code: 'TASK_NOT_FOUND',
-        message: 'Task not found',
-      });
-    }
-    return task;
+    return task ?? null;
   }
 
-  async softDelete(boardId: string, taskId: string): Promise<void> {
+  async softDelete(boardId: string, taskId: string): Promise<boolean> {
     const rows = await this.db
       .update(tasks)
       .set({ deletedAt: new Date() })
@@ -146,12 +138,7 @@ export class TasksRepository {
         ),
       )
       .returning({ id: tasks.id });
-    if (rows.length === 0) {
-      throw new NotFoundException({
-        code: 'TASK_NOT_FOUND',
-        message: 'Task not found',
-      });
-    }
+    return rows.length === 1;
   }
 
   async nextKanbanPosition(

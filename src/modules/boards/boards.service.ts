@@ -4,7 +4,14 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { BoardsRepository, type PublicBoard } from './boards.repository.js';
+import { UsersRepository } from '../users/users.repository.js';
+import { can, type BoardRole } from './board-permissions.js';
+import { BoardPermissionsService } from './board-permissions.service.js';
+import {
+  BoardsRepository,
+  type BoardWithRole,
+  type PublicBoard,
+} from './boards.repository.js';
 import type {
   AddMemberDto,
   ChangeRoleDto,
@@ -13,74 +20,76 @@ import type {
   TransferOwnershipDto,
   UpdateBoardDto,
 } from './boards.schemas.js';
-import {
-  BoardPermissionsService,
-  ROLE_LEVEL,
-} from './board-permissions.service.js';
+
+const boardNotFound = () =>
+  new NotFoundException({
+    code: 'BOARD_NOT_FOUND',
+    message: 'Board not found',
+  });
+const memberNotFound = () =>
+  new NotFoundException({
+    code: 'MEMBER_NOT_FOUND',
+    message: 'Member not found',
+  });
 
 @Injectable()
 export class BoardsService {
   constructor(
     private readonly boards: BoardsRepository,
+    private readonly users: UsersRepository,
     private readonly perms: BoardPermissionsService,
   ) {}
 
-  create(userId: string, dto: CreateBoardDto): Promise<PublicBoard> {
+  create(userId: string, dto: CreateBoardDto): Promise<BoardWithRole> {
     return this.boards.createWithOwner(
-      {
-        title: dto.title ?? 'New Board',
-        description: dto.description ?? '',
-      },
+      { title: dto.title ?? 'New Board', description: dto.description ?? '' },
       userId,
     );
   }
 
-  listMine(userId: string) {
+  listMine(userId: string): Promise<BoardWithRole[]> {
     return this.boards.findManyByUser(userId);
   }
 
   async findOne(id: string): Promise<PublicBoard> {
     const board = await this.boards.findById(id);
-    if (!board) {
-      const { NotFoundException } = await import('@nestjs/common');
-      throw new NotFoundException({
-        code: 'BOARD_NOT_FOUND',
-        message: 'Board not found',
-      });
-    }
+    if (!board) throw boardNotFound();
     return board;
   }
 
-  update(id: string, dto: UpdateBoardDto): Promise<PublicBoard> {
-    return this.boards.update(id, dto);
+  async update(id: string, dto: UpdateBoardDto): Promise<PublicBoard> {
+    const board = await this.boards.update(id, dto);
+    if (!board) throw boardNotFound();
+    return board;
   }
 
-  remove(id: string): Promise<void> {
-    return this.boards.softDelete(id);
+  async remove(id: string): Promise<void> {
+    if (!(await this.boards.softDelete(id))) throw boardNotFound();
   }
 
   listMembers(boardId: string) {
     return this.boards.listMembers(boardId);
   }
 
-  addMember(boardId: string, dto: AddMemberDto) {
-    return this.boards.addMember(boardId, dto.userId, dto.role);
+  async addMember(boardId: string, dto: AddMemberDto) {
+    const user = await this.users.findById(dto.userId);
+    if (!user) {
+      throw new NotFoundException({
+        code: 'USER_NOT_FOUND',
+        message: 'User not found',
+      });
+    }
+    return this.boards.addMember(boardId, dto.userId, 'member');
   }
 
   async removeMember(
     actorId: string,
+    actorRole: BoardRole,
     boardId: string,
     targetUserId: string,
   ): Promise<void> {
-    const actorRole = await this.perms.getRole(actorId, boardId);
-    if (!actorRole) {
-      throw new NotFoundException({
-        code: 'BOARD_NOT_FOUND',
-        message: 'Board not found',
-      });
-    }
-
     if (actorId === targetUserId) {
+      // leaving the board
       if (actorRole === 'owner') {
         throw new BadRequestException({
           code: 'OWNER_MUST_TRANSFER',
@@ -88,43 +97,65 @@ export class BoardsService {
         });
       }
     } else {
-      if (ROLE_LEVEL[actorRole] < ROLE_LEVEL.moderator) {
+      const targetRole = await this.perms.getRole(targetUserId, boardId);
+      if (!targetRole) throw memberNotFound();
+      if (!can(actorRole, 'member:remove', { targetRole })) {
         throw new ForbiddenException({
           code: 'FORBIDDEN_ROLE',
-          message: 'Requires moderator or higher',
-        });
-      }
-      const targetRole = await this.perms.getRole(targetUserId, boardId);
-      if (!targetRole) {
-        throw new NotFoundException({
-          code: 'MEMBER_NOT_FOUND',
-          message: 'Member not found',
-        });
-      }
-      if (ROLE_LEVEL[targetRole] >= ROLE_LEVEL[actorRole]) {
-        throw new ForbiddenException({
-          code: 'CANNOT_REMOVE_HIGHER_ROLE',
-          message: 'Cannot remove a member with equal or higher role',
+          message: 'You cannot remove this member',
         });
       }
     }
 
-    await this.boards.removeMember(boardId, targetUserId);
+    if (!(await this.boards.removeMember(boardId, targetUserId)))
+      throw memberNotFound();
   }
 
-  changeRole(boardId: string, userId: string, dto: ChangeRoleDto) {
-    return this.boards.changeRole(boardId, userId, dto.role);
+  async changeRole(boardId: string, userId: string, dto: ChangeRoleDto) {
+    const result = await this.boards.changeRole(boardId, userId, dto.role);
+    if (result === 'not_found') throw memberNotFound();
+    if (result === 'is_owner') {
+      throw new ForbiddenException({
+        code: 'CANNOT_CHANGE_OWNER_ROLE',
+        message: 'Use transfer-ownership to change the owner',
+      });
+    }
+    return { userId, role: dto.role };
   }
 
-  transferOwnership(
+  async transferOwnership(
     actorId: string,
     boardId: string,
     dto: TransferOwnershipDto,
-  ) {
-    return this.boards.transferOwnership(boardId, actorId, dto.userId);
+  ): Promise<void> {
+    if (actorId === dto.userId) {
+      throw new BadRequestException({
+        code: 'ALREADY_OWNER',
+        message: 'You are already the owner',
+      });
+    }
+    const result = await this.boards.transferOwnership(
+      boardId,
+      actorId,
+      dto.userId,
+    );
+    if (result === 'target_not_member') {
+      throw new BadRequestException({
+        code: 'USER_NOT_MEMBER',
+        message: 'Target user must already be a member of this board',
+      });
+    }
+    if (result === 'not_owner') {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN_ROLE',
+        message: 'You are not the owner anymore',
+      });
+    }
   }
 
-  setFavorite(actorId: string, boardId: string, dto: SetFavoriteDto) {
-    return this.boards.setFavorite(boardId, actorId, dto.isFavorite);
+  async setFavorite(actorId: string, boardId: string, dto: SetFavoriteDto) {
+    if (!(await this.boards.setFavorite(boardId, actorId, dto.isFavorite)))
+      throw memberNotFound();
+    return { isFavorite: dto.isFavorite };
   }
 }

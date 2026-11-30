@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { BoardPermissionsService } from '../boards/board-permissions.service.js';
 import { TasksRepository, type PublicTask } from './tasks.repository.js';
 import type {
@@ -6,6 +10,9 @@ import type {
   ListTasksQueryDto,
   UpdateTaskDto,
 } from './tasks.schemas.js';
+
+const taskNotFound = () =>
+  new NotFoundException({ code: 'TASK_NOT_FOUND', message: 'Task not found' });
 
 @Injectable()
 export class TasksService {
@@ -20,7 +27,6 @@ export class TasksService {
     dto: CreateTaskDto,
   ): Promise<PublicTask> {
     if (dto.assigneeId) {
-      // Проверяем, что assignee — член доски. Иначе задача будет «навечно» привязана к пользователю без доступа.
       const role = await this.perms.getRole(dto.assigneeId, boardId);
       if (!role) {
         throw new BadRequestException({
@@ -46,7 +52,6 @@ export class TasksService {
       createdById: userId,
       kanbanPosition,
       listPosition,
-      // Если создаём сразу completed — ставим completedAt = now(), чтобы CHECK не упал.
       completedAt: dto.status === 'completed' ? new Date() : null,
     });
   }
@@ -57,12 +62,7 @@ export class TasksService {
 
   async findOne(boardId: string, taskId: string): Promise<PublicTask> {
     const task = await this.tasks.findById(boardId, taskId);
-    if (!task) {
-      throw new BadRequestException({
-        code: 'TASK_NOT_FOUND',
-        message: 'Task not found',
-      });
-    }
+    if (!task) throw taskNotFound();
     return task;
   }
 
@@ -80,11 +80,14 @@ export class TasksService {
         });
       }
     }
-    return this.tasks.update(boardId, taskId, dto);
+
+    const task = await this.tasks.update(boardId, taskId, dto);
+    if (!task) throw taskNotFound();
+    return task;
   }
 
-  softDelete(boardId: string, taskId: string): Promise<void> {
-    return this.tasks.softDelete(boardId, taskId);
+  async softDelete(boardId: string, taskId: string): Promise<void> {
+    if (!(await this.tasks.softDelete(boardId, taskId))) throw taskNotFound();
   }
 
   async setHidden(
@@ -93,7 +96,6 @@ export class TasksService {
     hidden: boolean,
   ): Promise<PublicTask> {
     if (hidden) {
-      // CHECK разрешает скрывать только to-do и completed. Для понятной ошибки — проверяем явно.
       const task = await this.findOne(boardId, taskId);
       if (task.status === 'in-progress') {
         throw new BadRequestException({
@@ -102,8 +104,10 @@ export class TasksService {
         });
       }
     }
-    return this.tasks.update(boardId, taskId, {
+    const task = await this.tasks.update(boardId, taskId, {
       hiddenAt: hidden ? new Date() : null,
     });
+    if (!task) throw taskNotFound();
+    return task;
   }
 }
