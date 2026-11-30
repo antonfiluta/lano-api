@@ -13,6 +13,6 @@ import { BoardsService } from './boards.service.js';
     BoardPermissionsService,
     BoardRoleGuard,
   ],
-  exports: [BoardPermissionsService],
+  exports: [BoardPermissionsService, BoardRoleGuard],
 })
 export class BoardsModule {}

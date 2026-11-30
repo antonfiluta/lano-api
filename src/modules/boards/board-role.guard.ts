@@ -29,12 +29,11 @@ export class BoardRoleGuard implements CanActivate {
       BOARD_ROLE_KEY,
       context.getHandler(),
     );
-    // Маршрут без @RequireBoardRole (POST /boards, GET /boards) — пропускаем.
     if (!required) return true;
 
     const request = context.switchToHttp().getRequest<AuthedRequest>();
 
-    const rawId = request.params?.id;
+    const rawId = request.params?.boardId ?? request.params?.id;
     const boardId = Array.isArray(rawId) ? rawId[0] : rawId;
 
     if (!boardId) {
