@@ -11,7 +11,7 @@ import { boardMembers, boardRolesEnum, boards } from '../../db/schema/index.js';
 
 export type BoardRole = (typeof boardRolesEnum.enumValues)[number];
 
-const ROLE_LEVEL: Record<BoardRole, number> = {
+export const ROLE_LEVEL: Record<BoardRole, number> = {
   owner: 3,
   moderator: 2,
   member: 1,
@@ -43,7 +43,6 @@ export class BoardPermissionsService {
     minRole: BoardRole,
   ): Promise<BoardRole> {
     const role = await this.getRole(userId, boardId);
-    // Не разделяем "доски нет" и "нет доступа" — не утекает существование.
     if (!role) {
       throw new NotFoundException({
         code: 'BOARD_NOT_FOUND',
@@ -57,5 +56,9 @@ export class BoardPermissionsService {
       });
     }
     return role;
+  }
+
+  roleRank(role: BoardRole): number {
+    return ROLE_LEVEL[role];
   }
 }

@@ -18,5 +18,35 @@ export const updateBoardSchema = z
     message: 'At least one field must be provided',
   });
 
+export const addMemberSchema = z
+  .object({
+    userId: z.uuid(),
+    // owner назначается только через transfer-ownership, не здесь
+    role: z.enum(['moderator', 'member']).default('member'),
+  })
+  .strict();
+
+export const changeRoleSchema = z
+  .object({
+    role: z.enum(['moderator', 'member']),
+  })
+  .strict();
+
+export const transferOwnershipSchema = z
+  .object({
+    userId: z.uuid(),
+  })
+  .strict();
+
+export const setFavoriteSchema = z
+  .object({
+    isFavorite: z.boolean(),
+  })
+  .strict();
+
 export type CreateBoardDto = z.infer<typeof createBoardSchema>;
 export type UpdateBoardDto = z.infer<typeof updateBoardSchema>;
+export type AddMemberDto = z.infer<typeof addMemberSchema>;
+export type ChangeRoleDto = z.infer<typeof changeRoleSchema>;
+export type TransferOwnershipDto = z.infer<typeof transferOwnershipSchema>;
+export type SetFavoriteDto = z.infer<typeof setFavoriteSchema>;
