@@ -1,0 +1,18 @@
+import { Module } from '@nestjs/common';
+import { BoardPermissionsService } from './board-permissions.service.js';
+import { BoardRoleGuard } from './board-role.guard.js';
+import { BoardsController } from './boards.controller.js';
+import { BoardsRepository } from './boards.repository.js';
+import { BoardsService } from './boards.service.js';
+
+@Module({
+  controllers: [BoardsController],
+  providers: [
+    BoardsRepository,
+    BoardsService,
+    BoardPermissionsService,
+    BoardRoleGuard,
+  ],
+  exports: [BoardPermissionsService],
+})
+export class BoardsModule {}

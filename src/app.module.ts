@@ -5,6 +5,7 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter.js';
 import { ConfigModule } from './config/config.module.js';
 import { DatabaseModule } from './db/db.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { BoardsModule } from './modules/boards/boards.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 
@@ -15,6 +16,7 @@ import { UsersModule } from './modules/users/users.module.js';
     DatabaseModule,
     UsersModule,
     AuthModule,
+    BoardsModule,
     HealthModule,
   ],
   providers: [
