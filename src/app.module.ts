@@ -9,6 +9,7 @@ import { BoardsModule } from './modules/boards/boards.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { UsersModule } from './modules/users/users.module.js';
 import { TasksModule } from './modules/tasks/tasks.module.js';
+import { CommentsModule } from './modules/comments/comments.module.js';
 
 @Module({
   imports: [
@@ -20,6 +21,7 @@ import { TasksModule } from './modules/tasks/tasks.module.js';
     BoardsModule,
     HealthModule,
     TasksModule,
+    CommentsModule,
   ],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },

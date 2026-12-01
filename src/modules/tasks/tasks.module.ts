@@ -8,5 +8,6 @@ import { TasksService } from './tasks.service.js';
   imports: [BoardsModule],
   controllers: [TasksController],
   providers: [TasksRepository, TasksService],
+  exports: [TasksService],
 })
 export class TasksModule {}

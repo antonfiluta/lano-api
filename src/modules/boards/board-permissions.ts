@@ -22,6 +22,11 @@ const MIN_ROLE = {
   'task:status': 'member',
   'task:complete': 'member',
   'task:hide': 'member',
+
+  'comment:read': 'member',
+  'comment:create': 'member',
+  'comment:update': 'member',
+  'comment:delete': 'member',
 } as const satisfies Record<string, BoardRole>;
 
 export type BoardAction = keyof typeof MIN_ROLE;
