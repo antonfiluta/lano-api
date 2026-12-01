@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { and, asc, desc, eq, isNull, ne } from 'drizzle-orm';
 import { DRIZZLE } from '../../db/db.constants.js';
 import type { Db } from '../../db/db.types.js';
-import { boardMembers, boards, users } from '../../db/schema/index.js';
+import { boardMembers, boards, tasks, users } from '../../db/schema/index.js';
 import type { BoardRole } from './board-permissions.js';
 
 const publicBoardColumns = {
@@ -107,13 +107,24 @@ export class BoardsRepository {
   }
 
   async removeMember(boardId: string, userId: string): Promise<boolean> {
-    const rows = await this.db
-      .delete(boardMembers)
-      .where(
-        and(eq(boardMembers.boardId, boardId), eq(boardMembers.userId, userId)),
-      )
-      .returning({ userId: boardMembers.userId });
-    return rows.length === 1;
+    return this.db.transaction(async (tx) => {
+      const rows = await tx
+        .delete(boardMembers)
+        .where(
+          and(
+            eq(boardMembers.boardId, boardId),
+            eq(boardMembers.userId, userId),
+          ),
+        )
+        .returning({ userId: boardMembers.userId });
+      if (rows.length !== 1) return false;
+
+      await tx
+        .update(tasks)
+        .set({ assigneeId: null })
+        .where(and(eq(tasks.boardId, boardId), eq(tasks.assigneeId, userId)));
+      return true;
+    });
   }
 
   async changeRole(

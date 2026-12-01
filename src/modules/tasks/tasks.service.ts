@@ -4,15 +4,17 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { BoardPermissionsService } from '../boards/board-permissions.service.js';
-import { TasksRepository, type PublicTask } from './tasks.repository.js';
+import {
+  TasksRepository,
+  type PublicTask,
+  type StatusCounts,
+} from './tasks.repository.js';
 import type {
-  ChangeStatusDto,
   CreateTaskDto,
   ListTasksQueryDto,
   MoveTaskDto,
   UpdateTaskDto,
 } from './tasks.schemas.js';
-import { UsersRepository } from '../users/users.repository.js';
 
 const taskNotFound = () =>
   new NotFoundException({ code: 'TASK_NOT_FOUND', message: 'Task not found' });
@@ -22,7 +24,6 @@ export class TasksService {
   constructor(
     private readonly tasks: TasksRepository,
     private readonly perms: BoardPermissionsService,
-    private readonly users: UsersRepository,
   ) {}
 
   async create(
@@ -30,22 +31,10 @@ export class TasksService {
     boardId: string,
     dto: CreateTaskDto,
   ): Promise<PublicTask> {
-    if (dto.assigneeId) {
-      const role = await this.perms.getRole(dto.assigneeId, boardId);
-      if (!role) {
-        throw new BadRequestException({
-          code: 'ASSIGNEE_NOT_MEMBER',
-          message: 'Assignee must be a member of the board',
-        });
-      }
-    }
+    if (dto.assigneeId)
+      await this.assertAssigneeIsMember(boardId, dto.assigneeId);
 
-    const [kanbanPosition, listPosition] = await Promise.all([
-      this.tasks.nextKanbanPosition(boardId, dto.status),
-      this.tasks.nextListPosition(boardId),
-    ]);
-
-    return this.tasks.create({
+    const task = await this.tasks.create({
       title: dto.title,
       description: dto.description ?? null,
       status: dto.status,
@@ -54,10 +43,14 @@ export class TasksService {
       dueDate: dto.dueDate ?? null,
       boardId,
       createdById: userId,
-      kanbanPosition,
-      listPosition,
-      completedAt: dto.status === 'completed' ? new Date() : null,
     });
+    if (!task) {
+      throw new NotFoundException({
+        code: 'BOARD_NOT_FOUND',
+        message: 'Board not found',
+      });
+    }
+    return task;
   }
 
   list(boardId: string, filters: ListTasksQueryDto): Promise<PublicTask[]> {
@@ -75,15 +68,8 @@ export class TasksService {
     taskId: string,
     dto: UpdateTaskDto,
   ): Promise<PublicTask> {
-    if (dto.assigneeId !== undefined && dto.assigneeId !== null) {
-      const role = await this.perms.getRole(dto.assigneeId, boardId);
-      if (!role) {
-        throw new BadRequestException({
-          code: 'ASSIGNEE_NOT_MEMBER',
-          message: 'Assignee must be a member of the board',
-        });
-      }
-    }
+    if (dto.assigneeId)
+      await this.assertAssigneeIsMember(boardId, dto.assigneeId);
 
     const task = await this.tasks.update(boardId, taskId, dto);
     if (!task) throw taskNotFound();
@@ -100,8 +86,8 @@ export class TasksService {
     hidden: boolean,
   ): Promise<PublicTask> {
     if (hidden) {
-      const task = await this.findOne(boardId, taskId);
-      if (task.status === 'in-progress') {
+      const current = await this.findOne(boardId, taskId);
+      if (current.status === 'in-progress') {
         throw new BadRequestException({
           code: 'CANNOT_HIDE_IN_PROGRESS',
           message: 'Cannot hide a task that is in progress',
@@ -115,35 +101,18 @@ export class TasksService {
     return task;
   }
 
-  async changeStatus(
-    boardId: string,
-    taskId: string,
-    dto: ChangeStatusDto,
-  ): Promise<PublicTask> {
-    const result = await this.tasks.changeStatus(boardId, taskId, dto.status);
-    if (result === null) throw taskNotFound();
-    if (result === 'same_status') {
-      // Идемпотентность: возвращаем как есть
-      return this.findOne(boardId, taskId);
-    }
-    return result;
-  }
-
   async move(
     boardId: string,
     taskId: string,
     dto: MoveTaskDto,
   ): Promise<PublicTask> {
-    const result = await this.tasks.move(boardId, taskId, {
-      status: dto.status,
-      afterTaskId: dto.afterTaskId ?? null,
-      beforeTaskId: dto.beforeTaskId ?? null,
-    });
+    const result = await this.tasks.move(boardId, taskId, dto);
+
     if (result === null) throw taskNotFound();
     if (result === 'self_reference') {
       throw new BadRequestException({
         code: 'SELF_REFERENCE',
-        message: 'afterTaskId/beforeTaskId cannot reference the task itself',
+        message: 'afterTaskId and beforeTaskId cannot be the task itself',
       });
     }
     if (result === 'invalid_order') {
@@ -161,24 +130,30 @@ export class TasksService {
     return result;
   }
 
-  boardStats(boardId: string) {
-    return this.tasks.stats(boardId);
+  boardStats(boardId: string): Promise<StatusCounts> {
+    return this.tasks.statusCounts(boardId);
   }
 
-  async userStats(boardId: string, userId: string) {
-    // Проверяем, что user существует и не удалён
-    const role = await this.perms.getRole(userId, boardId);
-    if (!role) {
-      // Не член — но может быть просто не назначен ни на одну задачу
-      // Считаем: если вообще не пользователь системы — 404
-      const user = await this.users.findById(userId);
-      if (!user) {
-        throw new NotFoundException({
-          code: 'USER_NOT_FOUND',
-          message: 'User not found',
-        });
-      }
+  async userStats(boardId: string, userId: string): Promise<StatusCounts> {
+    // Only members of THIS board. A random uuid and a non-member look the same: 404.
+    if (!(await this.perms.getRole(userId, boardId))) {
+      throw new NotFoundException({
+        code: 'MEMBER_NOT_FOUND',
+        message: 'Member not found',
+      });
     }
-    return this.tasks.statsForUser(boardId, userId);
+    return this.tasks.statusCounts(boardId, userId);
+  }
+
+  private async assertAssigneeIsMember(
+    boardId: string,
+    assigneeId: string,
+  ): Promise<void> {
+    if (!(await this.perms.getRole(assigneeId, boardId))) {
+      throw new BadRequestException({
+        code: 'ASSIGNEE_NOT_MEMBER',
+        message: 'Assignee must be a member of the board',
+      });
+    }
   }
 }

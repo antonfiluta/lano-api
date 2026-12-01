@@ -3,10 +3,9 @@ import { BoardsModule } from '../boards/boards.module.js';
 import { TasksController } from './tasks.controller.js';
 import { TasksRepository } from './tasks.repository.js';
 import { TasksService } from './tasks.service.js';
-import { UsersModule } from '../users/users.module.js';
 
 @Module({
-  imports: [BoardsModule, UsersModule],
+  imports: [BoardsModule],
   controllers: [TasksController],
   providers: [TasksRepository, TasksService],
 })

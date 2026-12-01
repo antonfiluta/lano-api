@@ -17,7 +17,6 @@ import type { AuthUser } from '../../common/types/auth-user.js';
 import { RequireBoardAction } from '../boards/board-role.decorators.js';
 import { BoardRoleGuard } from '../boards/board-role.guard.js';
 import {
-  changeStatusSchema,
   createTaskSchema,
   listTasksQuerySchema,
   moveTaskSchema,
@@ -27,7 +26,6 @@ import {
   type ListTasksQueryDto,
   type SetHiddenDto,
   type UpdateTaskDto,
-  type ChangeStatusDto,
   type MoveTaskDto,
 } from './tasks.schemas.js';
 import { TasksService } from './tasks.service.js';
@@ -113,16 +111,6 @@ export class TasksController {
     @Body(new ZodValidationPipe(setHiddenSchema)) dto: SetHiddenDto,
   ) {
     return this.tasks.setHidden(boardId, taskId, dto.hidden);
-  }
-
-  @Patch(':taskId/status')
-  @RequireBoardAction('task:status')
-  changeStatus(
-    @Param('id', uuidPipe) boardId: string,
-    @Param('taskId', uuidPipe) taskId: string,
-    @Body(new ZodValidationPipe(changeStatusSchema)) dto: ChangeStatusDto,
-  ) {
-    return this.tasks.changeStatus(boardId, taskId, dto);
   }
 
   @Patch(':taskId/move')
