@@ -72,14 +72,23 @@ export class BoardsService {
   }
 
   async addMember(boardId: string, dto: AddMemberDto) {
-    const user = await this.users.findById(dto.userId);
+    const user = await this.users.findByEmail(dto.email); // also hides soft-deleted users
     if (!user) {
       throw new NotFoundException({
         code: 'USER_NOT_FOUND',
-        message: 'User not found',
+        message: 'No user with this email',
       });
     }
-    return this.boards.addMember(boardId, dto.userId, 'member');
+    // Duplicate member -> Postgres 23505 -> the filter returns 409
+    const member = await this.boards.addMember(boardId, user.id, 'member');
+
+    // Same shape as GET /members, so the UI can add it to the list directly
+    return {
+      ...member,
+      name: user.name,
+      email: user.email,
+      occupation: user.occupation,
+    };
   }
 
   async removeMember(

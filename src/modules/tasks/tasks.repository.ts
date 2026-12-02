@@ -13,9 +13,10 @@ import {
 import { DRIZZLE } from '../../db/db.constants.js';
 import type { Db, DbTx } from '../../db/db.types.js';
 import { boards, tasks } from '../../db/schema/index.js';
+import { resolvePosition } from './task-placement.js';
 import { statusFields } from './task-status.js';
 import type { ListTasksQueryDto } from './tasks.schemas.js';
-import type { TaskPriority, TaskStatus } from './tasks.types.js';
+import type { MoveError, TaskPriority, TaskStatus } from './tasks.types.js';
 
 const publicTaskColumns = {
   id: tasks.id,
@@ -60,14 +61,10 @@ export interface UpdateTaskValues {
   hiddenAt?: Date | null;
 }
 
-export type MoveError = 'self_reference' | 'invalid_order' | 'neighbor_invalid';
 export type StatusCounts = {
   byStatus: Record<TaskStatus, number>;
   total: number;
 };
-
-// If two positions are closer than this, we renumber the whole column.
-const MIN_GAP = 1e-6;
 
 // Serializes all create/move operations of ONE board. NO KEY UPDATE does not
 // block normal foreign-key checks of other inserts.
@@ -78,21 +75,6 @@ async function lockBoard(tx: DbTx, boardId: string): Promise<boolean> {
     .where(and(eq(boards.id, boardId), isNull(boards.deletedAt)))
     .for('no key update');
   return rows.length === 1;
-}
-
-// One SQL statement for many rows (no N+1 loop)
-async function writeKanbanPositions(
-  tx: DbTx,
-  rows: { id: string; pos: number }[],
-) {
-  if (rows.length === 0) return;
-  const values = sql.join(
-    rows.map((row) => sql`(${row.id}::uuid, ${row.pos}::double precision)`),
-    sql`, `,
-  );
-  await tx.execute(
-    sql`UPDATE tasks SET kanban_position = v.pos FROM (VALUES ${values}) AS v(id, pos) WHERE tasks.id = v.id`,
-  );
 }
 
 @Injectable()
@@ -203,6 +185,7 @@ export class TasksRepository {
     return rows.length === 1;
   }
 
+  // Kanban move: can change the status, uses kanbanPosition
   async move(
     boardId: string,
     taskId: string,
@@ -246,53 +229,68 @@ export class TasksRepository {
         )
         .orderBy(asc(tasks.kanbanPosition), asc(tasks.id));
 
-      const afterIdx = dto.afterTaskId
-        ? column.findIndex((c) => c.id === dto.afterTaskId)
-        : -1;
-      const beforeIdx = dto.beforeTaskId
-        ? column.findIndex((c) => c.id === dto.beforeTaskId)
-        : -1;
-      if (
-        (dto.afterTaskId && afterIdx < 0) ||
-        (dto.beforeTaskId && beforeIdx < 0)
-      ) {
-        return 'neighbor_invalid';
-      }
-      if (dto.afterTaskId && dto.beforeTaskId && afterIdx >= beforeIdx)
-        return 'invalid_order';
-
-      // Where the task goes in the column (0 = first)
-      const index = dto.afterTaskId
-        ? afterIdx + 1
-        : dto.beforeTaskId
-          ? beforeIdx
-          : column.length;
-
-      // The REAL neighbors from the database (not from the client)
-      const prev: { id: string; pos: number } | undefined = column[index - 1];
-      const next: { id: string; pos: number } | undefined = column[index];
-
-      let newPos: number;
-      if (prev && next && next.pos - prev.pos < MIN_GAP) {
-        // No space left: renumber the column and keep a free slot for our task
-        await writeKanbanPositions(
-          tx,
-          column.map((c, i) => ({ id: c.id, pos: i < index ? i + 1 : i + 2 })),
-        );
-        newPos = index + 1;
-      } else if (prev && next) {
-        newPos = (prev.pos + next.pos) / 2;
-      } else if (prev) {
-        newPos = prev.pos + 1; // last in the column
-      } else if (next) {
-        newPos = next.pos - 1; // first in the column (also works for negative numbers)
-      } else {
-        newPos = 1; // empty column
-      }
+      const position = await resolvePosition(
+        tx,
+        column,
+        dto,
+        'kanban_position',
+      );
+      if (typeof position !== 'number') return position;
 
       const [updated] = await tx
         .update(tasks)
-        .set({ ...statusFields(dto.status, task), kanbanPosition: newPos })
+        .set({ ...statusFields(dto.status, task), kanbanPosition: position })
+        .where(and(eq(tasks.id, taskId), eq(tasks.boardId, boardId)))
+        .returning(publicTaskColumns);
+      return updated;
+    });
+  }
+
+  // List move: NEVER changes the status, uses listPosition
+  async moveInList(
+    boardId: string,
+    taskId: string,
+    dto: { afterTaskId?: string | null; beforeTaskId?: string | null },
+  ): Promise<PublicTask | MoveError | null> {
+    if (dto.afterTaskId === taskId || dto.beforeTaskId === taskId)
+      return 'self_reference';
+
+    return this.db.transaction(async (tx) => {
+      if (!(await lockBoard(tx, boardId))) return null;
+
+      const [task] = await tx
+        .select({ id: tasks.id })
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.id, taskId),
+            eq(tasks.boardId, boardId),
+            isNull(tasks.deletedAt),
+          ),
+        )
+        .limit(1);
+      if (!task) return null;
+
+      // The whole visible list of the board, without the moved task
+      const list = await tx
+        .select({ id: tasks.id, pos: tasks.listPosition })
+        .from(tasks)
+        .where(
+          and(
+            eq(tasks.boardId, boardId),
+            isNull(tasks.deletedAt),
+            isNull(tasks.hiddenAt),
+            ne(tasks.id, taskId),
+          ),
+        )
+        .orderBy(asc(tasks.listPosition), asc(tasks.id));
+
+      const position = await resolvePosition(tx, list, dto, 'list_position');
+      if (typeof position !== 'number') return position;
+
+      const [updated] = await tx
+        .update(tasks)
+        .set({ listPosition: position })
         .where(and(eq(tasks.id, taskId), eq(tasks.boardId, boardId)))
         .returning(publicTaskColumns);
       return updated;

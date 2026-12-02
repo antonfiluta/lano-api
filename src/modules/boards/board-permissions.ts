@@ -27,6 +27,7 @@ const MIN_ROLE = {
   'comment:create': 'member',
   'comment:update': 'member',
   'comment:delete': 'member',
+  'comment:deleteAny': 'moderator',
 } as const satisfies Record<string, BoardRole>;
 
 export type BoardAction = keyof typeof MIN_ROLE;

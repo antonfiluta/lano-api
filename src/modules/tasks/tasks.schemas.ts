@@ -51,6 +51,13 @@ export const moveTaskSchema = z
   })
   .strict();
 
+export const moveInListSchema = z
+  .object({
+    afterTaskId: z.uuid().nullable().optional(),
+    beforeTaskId: z.uuid().nullable().optional(),
+  })
+  .strict();
+
 export const setHiddenSchema = z.object({ hidden: z.boolean() }).strict();
 
 export type CreateTaskDto = z.infer<typeof createTaskSchema>;
@@ -58,3 +65,4 @@ export type UpdateTaskDto = z.infer<typeof updateTaskSchema>;
 export type ListTasksQueryDto = z.infer<typeof listTasksQuerySchema>;
 export type MoveTaskDto = z.infer<typeof moveTaskSchema>;
 export type SetHiddenDto = z.infer<typeof setHiddenSchema>;
+export type MoveInListDto = z.infer<typeof moveInListSchema>;

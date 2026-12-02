@@ -1,61 +1,72 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, exists, isNull } from 'drizzle-orm';
 import { DRIZZLE } from '../../db/db.constants.js';
 import type { Db } from '../../db/db.types.js';
 import { comments, tasks, users } from '../../db/schema/index.js';
 
-const publicCommentColumns = {
+const commentColumns = {
   id: comments.id,
   content: comments.content,
   taskId: comments.taskId,
   authorId: comments.authorId,
   createdAt: comments.createdAt,
   updatedAt: comments.updatedAt,
+  authorName: users.name,
+  authorEmail: users.email,
 };
 
-export type PublicComment = {
-  [K in keyof typeof publicCommentColumns]: (typeof comments.$inferSelect)[K];
-};
-
-// Расширенный тип для list/findById — с автором
-export type CommentWithAuthor = PublicComment & {
-  authorName: string;
-  authorEmail: string;
-};
-
-export interface CreateCommentValues {
+export interface CommentWithAuthor {
+  id: string;
   content: string;
   taskId: string;
   authorId: string;
+  createdAt: Date;
+  updatedAt: Date;
+  authorName: string;
+  authorEmail: string;
 }
 
 @Injectable()
 export class CommentsRepository {
   constructor(@Inject(DRIZZLE) private readonly db: Db) {}
 
-  async create(values: CreateCommentValues): Promise<PublicComment> {
-    const [comment] = await this.db
-      .insert(comments)
-      .values(values)
-      .returning(publicCommentColumns);
-    return comment;
+  // Subquery: "this task is alive and belongs to this board".
+  // Every write below contains it, so the board is checked in the database too.
+  private taskInBoard(boardId: string, taskId: string) {
+    return this.db
+      .select({ id: tasks.id })
+      .from(tasks)
+      .where(
+        and(
+          eq(tasks.id, taskId),
+          eq(tasks.boardId, boardId),
+          isNull(tasks.deletedAt),
+        ),
+      );
   }
 
-  // Один JOIN: comment + task (для board scoping + активности task) + author (для display)
+  async create(values: {
+    content: string;
+    taskId: string;
+    authorId: string;
+  }): Promise<string> {
+    const [row] = await this.db
+      .insert(comments)
+      .values(values)
+      .returning({ id: comments.id });
+    return row.id;
+  }
+
   async findById(
     boardId: string,
     taskId: string,
     commentId: string,
   ): Promise<CommentWithAuthor | null> {
     const [row] = await this.db
-      .select({
-        ...publicCommentColumns,
-        authorName: users.name,
-        authorEmail: users.email,
-      })
+      .select(commentColumns)
       .from(comments)
       .innerJoin(tasks, eq(tasks.id, comments.taskId))
-      .innerJoin(users, eq(users.id, comments.authorId))
+      .innerJoin(users, eq(users.id, comments.authorId)) // no deletedAt filter: old comments of deleted users stay visible
       .where(
         and(
           eq(comments.id, commentId),
@@ -66,19 +77,15 @@ export class CommentsRepository {
         ),
       )
       .limit(1);
-    return row ?? null;
+    return (row as CommentWithAuthor | undefined) ?? null;
   }
 
-  findManyByTask(
+  async findManyByTask(
     boardId: string,
     taskId: string,
   ): Promise<CommentWithAuthor[]> {
-    return this.db
-      .select({
-        ...publicCommentColumns,
-        authorName: users.name,
-        authorEmail: users.email,
-      })
+    const rows = await this.db
+      .select(commentColumns)
       .from(comments)
       .innerJoin(tasks, eq(tasks.id, comments.taskId))
       .innerJoin(users, eq(users.id, comments.authorId))
@@ -90,29 +97,32 @@ export class CommentsRepository {
           isNull(tasks.deletedAt),
         ),
       )
-      .orderBy(asc(comments.createdAt));
+      .orderBy(asc(comments.createdAt), asc(comments.id));
+    return rows as CommentWithAuthor[];
   }
 
-  async update(
+  // The author check is INSIDE the UPDATE: the database decides, so there is no race.
+  async updateContent(
     boardId: string,
     taskId: string,
     commentId: string,
-    values: { content: string },
-  ): Promise<PublicComment | null> {
-    // Defense in depth: taskId в WHERE — даже если сервис ошибётся,
-    // UPDATE не тронет комментарий чужой задачи.
-    const [row] = await this.db
+    authorId: string,
+    content: string,
+  ): Promise<boolean> {
+    const rows = await this.db
       .update(comments)
-      .set(values)
+      .set({ content })
       .where(
         and(
           eq(comments.id, commentId),
           eq(comments.taskId, taskId),
+          eq(comments.authorId, authorId),
           isNull(comments.deletedAt),
+          exists(this.taskInBoard(boardId, taskId)),
         ),
       )
-      .returning(publicCommentColumns);
-    return row ?? null;
+      .returning({ id: comments.id });
+    return rows.length === 1;
   }
 
   async softDelete(
@@ -128,6 +138,7 @@ export class CommentsRepository {
           eq(comments.id, commentId),
           eq(comments.taskId, taskId),
           isNull(comments.deletedAt),
+          exists(this.taskInBoard(boardId, taskId)),
         ),
       )
       .returning({ id: comments.id });

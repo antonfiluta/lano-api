@@ -61,4 +61,27 @@ export class UsersRepository {
     const { passwordHash, ...user } = row;
     return { user, passwordHash };
   }
+
+  async findByEmail(email: string): Promise<PublicUser | null> {
+    const [user] = await this.db
+      .select(publicUserColumns)
+      .from(users)
+      .where(
+        and(sql`lower(${users.email}) = ${email}`, isNull(users.deletedAt)),
+      )
+      .limit(1);
+    return user ?? null;
+  }
+
+  async updateProfile(
+    id: string,
+    values: { name?: string; occupation?: string | null },
+  ): Promise<PublicUser | null> {
+    const [user] = await this.db
+      .update(users)
+      .set(values)
+      .where(and(eq(users.id, id), isNull(users.deletedAt)))
+      .returning(publicUserColumns);
+    return user ?? null;
+  }
 }

@@ -1,10 +1,9 @@
 import { z } from 'zod';
-
-const email = z.string().trim().toLowerCase().pipe(z.email());
+import { emailSchema } from '../../common/schemas/email.schema.js';
 
 export const registerSchema = z
   .object({
-    email,
+    email: emailSchema,
     name: z.string().trim().min(2).max(255),
     password: z.string().min(8).max(128),
   })
@@ -12,7 +11,7 @@ export const registerSchema = z
 
 export const loginSchema = z
   .object({
-    email,
+    email: emailSchema,
     password: z.string().min(1).max(128),
   })
   .strict();

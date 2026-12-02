@@ -22,11 +22,13 @@ import {
   moveTaskSchema,
   setHiddenSchema,
   updateTaskSchema,
+  moveInListSchema,
   type CreateTaskDto,
   type ListTasksQueryDto,
   type SetHiddenDto,
   type UpdateTaskDto,
   type MoveTaskDto,
+  type MoveInListDto,
 } from './tasks.schemas.js';
 import { TasksService } from './tasks.service.js';
 
@@ -121,5 +123,15 @@ export class TasksController {
     @Body(new ZodValidationPipe(moveTaskSchema)) dto: MoveTaskDto,
   ) {
     return this.tasks.move(boardId, taskId, dto);
+  }
+
+  @Patch(':taskId/move-in-list')
+  @RequireBoardAction('task:move')
+  moveInList(
+    @Param('id', uuidPipe) boardId: string,
+    @Param('taskId', uuidPipe) taskId: string,
+    @Body(new ZodValidationPipe(moveInListSchema)) dto: MoveInListDto,
+  ) {
+    return this.tasks.moveInList(boardId, taskId, dto);
   }
 }

@@ -12,9 +12,11 @@ import {
 import type {
   CreateTaskDto,
   ListTasksQueryDto,
+  MoveInListDto,
   MoveTaskDto,
   UpdateTaskDto,
 } from './tasks.schemas.js';
+import { MoveError } from './tasks.types.js';
 
 const taskNotFound = () =>
   new NotFoundException({ code: 'TASK_NOT_FOUND', message: 'Task not found' });
@@ -106,8 +108,19 @@ export class TasksService {
     taskId: string,
     dto: MoveTaskDto,
   ): Promise<PublicTask> {
-    const result = await this.tasks.move(boardId, taskId, dto);
+    return this.unwrapMove(await this.tasks.move(boardId, taskId, dto));
+  }
 
+  async moveInList(
+    boardId: string,
+    taskId: string,
+    dto: MoveInListDto,
+  ): Promise<PublicTask> {
+    return this.unwrapMove(await this.tasks.moveInList(boardId, taskId, dto));
+  }
+
+  // The repository returns codes, only the service decides the HTTP error
+  private unwrapMove(result: PublicTask | MoveError | null): PublicTask {
     if (result === null) throw taskNotFound();
     if (result === 'self_reference') {
       throw new BadRequestException({
@@ -118,13 +131,13 @@ export class TasksService {
     if (result === 'invalid_order') {
       throw new BadRequestException({
         code: 'INVALID_ORDER',
-        message: 'afterTask must come before beforeTask in the target column',
+        message: 'afterTask must come before beforeTask',
       });
     }
     if (result === 'neighbor_invalid') {
       throw new BadRequestException({
         code: 'NEIGHBOR_INVALID',
-        message: 'Neighbor task does not exist in the target column',
+        message: 'Neighbor task does not exist in the target list',
       });
     }
     return result;

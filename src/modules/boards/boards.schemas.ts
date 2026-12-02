@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { emailSchema } from '../../common/schemas/email.schema.js';
 
 const title = z.string().trim().min(1).max(255);
 const description = z.string().trim().max(10000);
@@ -18,7 +19,7 @@ export const updateBoardSchema = z
     message: 'At least one field must be provided',
   });
 
-export const addMemberSchema = z.object({ userId: z.uuid() }).strict();
+export const addMemberSchema = z.object({ email: emailSchema }).strict();
 
 export const changeRoleSchema = z
   .object({ role: z.enum(['moderator', 'member']) })

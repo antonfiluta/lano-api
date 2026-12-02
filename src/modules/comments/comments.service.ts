@@ -3,12 +3,11 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import type { BoardRole } from '../boards/board-permissions.js';
+import { meetsMinRole, type BoardRole } from '../boards/board-permissions.js';
 import { TasksService } from '../tasks/tasks.service.js';
 import {
   CommentsRepository,
   type CommentWithAuthor,
-  type PublicComment,
 } from './comments.repository.js';
 import type { CreateCommentDto, UpdateCommentDto } from './comments.schemas.js';
 
@@ -30,16 +29,15 @@ export class CommentsService {
     boardId: string,
     taskId: string,
     dto: CreateCommentDto,
-  ): Promise<PublicComment> {
-    // Бросит 404 TASK_NOT_FOUND если task soft-deleted / не в этой доске.
-    // Заменяет FK 23503 → 409 REFERENCE_ERROR менее точным, но более осмысленным ответом.
-    await this.tasks.findOne(boardId, taskId);
+  ): Promise<CommentWithAuthor> {
+    await this.tasks.findOne(boardId, taskId); // 404 if the task is deleted or in another board
 
-    return this.comments.create({
+    const id = await this.comments.create({
       content: dto.content,
       taskId,
       authorId: actorId,
     });
+    return this.getOrThrow(boardId, taskId, id);
   }
 
   async list(boardId: string, taskId: string): Promise<CommentWithAuthor[]> {
@@ -53,10 +51,8 @@ export class CommentsService {
     taskId: string,
     commentId: string,
     dto: UpdateCommentDto,
-  ): Promise<PublicComment> {
-    const comment = await this.comments.findById(boardId, taskId, commentId);
-    if (!comment) throw commentNotFound();
-
+  ): Promise<CommentWithAuthor> {
+    const comment = await this.getOrThrow(boardId, taskId, commentId);
     if (comment.authorId !== actorId) {
       throw new ForbiddenException({
         code: 'NOT_AUTHOR',
@@ -64,11 +60,16 @@ export class CommentsService {
       });
     }
 
-    const updated = await this.comments.update(boardId, taskId, commentId, {
-      content: dto.content,
-    });
-    if (!updated) throw commentNotFound(); // race: кто-то удалил между find и update
-    return updated;
+    // The author is checked again inside the UPDATE (race protection)
+    const ok = await this.comments.updateContent(
+      boardId,
+      taskId,
+      commentId,
+      actorId,
+      dto.content,
+    );
+    if (!ok) throw commentNotFound();
+    return this.getOrThrow(boardId, taskId, commentId);
   }
 
   async remove(
@@ -78,20 +79,27 @@ export class CommentsService {
     taskId: string,
     commentId: string,
   ): Promise<void> {
-    const comment = await this.comments.findById(boardId, taskId, commentId);
-    if (!comment) throw commentNotFound();
+    const comment = await this.getOrThrow(boardId, taskId, commentId);
 
     const isAuthor = comment.authorId === actorId;
-    const canModerate = actorRole === 'owner' || actorRole === 'moderator';
-
-    if (!isAuthor && !canModerate) {
+    if (!isAuthor && !meetsMinRole(actorRole, 'comment:deleteAny')) {
       throw new ForbiddenException({
         code: 'FORBIDDEN_ROLE',
         message: 'Only the author or a moderator can delete this comment',
       });
     }
 
-    const ok = await this.comments.softDelete(boardId, taskId, commentId);
-    if (!ok) throw commentNotFound(); // race
+    if (!(await this.comments.softDelete(boardId, taskId, commentId)))
+      throw commentNotFound();
+  }
+
+  private async getOrThrow(
+    boardId: string,
+    taskId: string,
+    commentId: string,
+  ): Promise<CommentWithAuthor> {
+    const comment = await this.comments.findById(boardId, taskId, commentId);
+    if (!comment) throw commentNotFound();
+    return comment;
   }
 }

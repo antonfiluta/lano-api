@@ -34,6 +34,7 @@ import {
   type UpdateBoardDto,
 } from './boards.schemas.js';
 import { BoardsService } from './boards.service.js';
+import { Throttle } from '@nestjs/throttler';
 
 @Controller('boards')
 @UseGuards(BoardRoleGuard)
@@ -83,6 +84,7 @@ export class BoardsController {
 
   @Post(':id/members')
   @RequireBoardAction('member:invite')
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
   addMember(
     @Param('id', uuidPipe) id: string,
     @Body(new ZodValidationPipe(addMemberSchema)) dto: AddMemberDto,
