@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { BoardPermissionsService } from '../boards/board-permissions.service.js';
 import {
+  TaskListItem,
   TasksRepository,
   type PublicTask,
   type StatusCounts,
@@ -55,7 +56,7 @@ export class TasksService {
     return task;
   }
 
-  list(boardId: string, filters: ListTasksQueryDto): Promise<PublicTask[]> {
+  list(boardId: string, filters: ListTasksQueryDto): Promise<TaskListItem[]> {
     return this.tasks.findManyByBoard(boardId, filters);
   }
 

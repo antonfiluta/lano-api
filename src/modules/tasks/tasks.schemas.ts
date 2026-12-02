@@ -12,7 +12,7 @@ const descriptionSchema = z
 
 export const createTaskSchema = z
   .object({
-    title: z.string().trim().min(1).max(255),
+    title: z.string().trim().min(1).max(255).default('New Task'),
     description: descriptionSchema.nullable().optional(),
     status: statusSchema.default('to-do'),
     priority: prioritySchema.default('low'),

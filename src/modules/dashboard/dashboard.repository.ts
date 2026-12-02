@@ -1,10 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import { DRIZZLE } from '../../db/db.constants.js';
 import type { Db } from '../../db/db.types.js';
 import { boardMembers, boards, tasks } from '../../db/schema/index.js';
+import { boardListOrder } from '../boards/board-order.js';
 
-// count(...) FILTER (WHERE ...) = several counters in ONE pass over the data
 const countWhere = (condition: SQL) =>
   sql<number>`(count(${tasks.id}) FILTER (WHERE ${condition}))::int`;
 
@@ -24,6 +24,7 @@ export class DashboardRepository {
           title: boards.title,
           icon: boards.icon,
           description: boards.description,
+          createdAt: boards.createdAt,
           archivedAt: boards.archivedAt,
           role: boardMembers.role,
           isFavorite: boardMembers.isFavorite,
@@ -46,7 +47,7 @@ export class DashboardRepository {
         )
         .where(eq(boardMembers.userId, userId))
         .groupBy(boards.id, boardMembers.role, boardMembers.isFavorite)
-        .orderBy(desc(boards.updatedAt))
+        .orderBy(...boardListOrder)
     );
   }
 }

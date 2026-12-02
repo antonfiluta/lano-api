@@ -1,9 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, desc, eq, isNull, ne } from 'drizzle-orm';
+import { and, asc, eq, isNull, ne } from 'drizzle-orm';
 import { DRIZZLE } from '../../db/db.constants.js';
 import type { Db } from '../../db/db.types.js';
 import { boardMembers, boards, tasks, users } from '../../db/schema/index.js';
 import type { BoardRole } from './board-permissions.js';
+import { boardListOrder } from './board-order.js';
 
 const publicBoardColumns = {
   id: boards.id,
@@ -65,7 +66,7 @@ export class BoardsRepository {
       .from(boards)
       .innerJoin(boardMembers, eq(boardMembers.boardId, boards.id))
       .where(and(eq(boardMembers.userId, userId), isNull(boards.deletedAt)))
-      .orderBy(desc(boards.updatedAt));
+      .orderBy(...boardListOrder);
   }
 
   async update(

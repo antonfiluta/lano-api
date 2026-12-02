@@ -3,6 +3,10 @@ import { emailSchema } from '../../common/schemas/email.schema.js';
 
 const title = z.string().trim().min(1).max(255);
 const description = z.string().trim().max(10000);
+const icon = z
+  .string()
+  .trim()
+  .regex(/^[a-z0-9-]{1,64}$/, 'Invalid icon name');
 
 export const createBoardSchema = z
   .object({ title: title.optional(), description: description.optional() })
@@ -11,7 +15,7 @@ export const createBoardSchema = z
 export const updateBoardSchema = z
   .object({
     title: title.optional(),
-    icon: z.string().trim().min(1).max(255).optional(),
+    icon: icon.optional(),
     description: description.optional(),
   })
   .strict()

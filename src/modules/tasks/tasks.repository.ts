@@ -12,7 +12,7 @@ import {
 } from 'drizzle-orm';
 import { DRIZZLE } from '../../db/db.constants.js';
 import type { Db, DbTx } from '../../db/db.types.js';
-import { boards, tasks } from '../../db/schema/index.js';
+import { boards, comments, tasks } from '../../db/schema/index.js';
 import { resolvePosition } from './task-placement.js';
 import { statusFields } from './task-status.js';
 import type { ListTasksQueryDto } from './tasks.schemas.js';
@@ -40,6 +40,16 @@ const publicTaskColumns = {
 export type PublicTask = {
   [K in keyof typeof publicTaskColumns]: (typeof tasks.$inferSelect)[K];
 };
+
+const taskListColumns = {
+  ...publicTaskColumns,
+  commentCount: sql<number>`(
+    SELECT count(*)::int FROM ${comments}
+    WHERE ${comments.taskId} = ${tasks.id} AND ${comments.deletedAt} IS NULL
+  )`,
+};
+
+export type TaskListItem = PublicTask & { commentCount: number };
 
 export interface CreateTaskInput {
   title: string;
@@ -132,7 +142,7 @@ export class TasksRepository {
   findManyByBoard(
     boardId: string,
     filters: ListTasksQueryDto,
-  ): Promise<PublicTask[]> {
+  ): Promise<TaskListItem[]> {
     const conditions: SQL[] = [
       eq(tasks.boardId, boardId),
       isNull(tasks.deletedAt),
@@ -145,7 +155,7 @@ export class TasksRepository {
     if (filters.hidden === 'only') conditions.push(isNotNull(tasks.hiddenAt));
 
     return this.db
-      .select(publicTaskColumns)
+      .select(taskListColumns)
       .from(tasks)
       .where(and(...conditions))
       .orderBy(asc(tasks.listPosition), asc(tasks.id));
