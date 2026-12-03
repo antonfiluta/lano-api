@@ -12,7 +12,7 @@ import {
 } from 'drizzle-orm';
 import { DRIZZLE } from '../../db/db.constants.js';
 import type { Db, DbTx } from '../../db/db.types.js';
-import { boards, comments, tasks } from '../../db/schema/index.js';
+import { boards, tasks } from '../../db/schema/index.js';
 import { resolvePosition } from './task-placement.js';
 import { statusFields } from './task-status.js';
 import type { ListTasksQueryDto } from './tasks.schemas.js';
@@ -44,8 +44,8 @@ export type PublicTask = {
 const taskListColumns = {
   ...publicTaskColumns,
   commentCount: sql<number>`(
-    SELECT count(*)::int FROM ${comments}
-    WHERE ${comments.taskId} = ${tasks.id} AND ${comments.deletedAt} IS NULL
+    SELECT count(*)::int FROM comments c
+    WHERE c.task_id = tasks.id AND c.deleted_at IS NULL
   )`,
 };
 

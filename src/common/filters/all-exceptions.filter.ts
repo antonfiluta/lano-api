@@ -44,6 +44,11 @@ const PG_ERRORS: Record<
     code: 'INVALID_INPUT',
     message: 'Invalid value format',
   },
+  '22023': {
+    status: HttpStatus.BAD_REQUEST,
+    code: 'INVALID_INPUT',
+    message: 'Invalid parameter value',
+  },
 };
 
 // Drizzle wraps the real pg error inside `cause`, so we walk the chain.

@@ -17,10 +17,12 @@ import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
 import type { AuthUser } from '../../common/types/auth-user.js';
 import type { Env } from '../../config/env.js';
 import {
+  changePasswordSchema,
   loginSchema,
   registerSchema,
   type LoginDto,
   type RegisterDto,
+  type ChangePasswordDto,
 } from './auth.schemas.js';
 import { AuthService, type Session } from './auth.service.js';
 
@@ -89,6 +91,28 @@ export class AuthController {
   ): Promise<void> {
     const rawToken = this.readRefreshCookie(req);
     if (rawToken) await this.auth.logout(rawToken);
+    this.clearRefreshCookie(res);
+  }
+
+  // 5 tries per minute: someone with a stolen access token must not guess the password
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @HttpCode(200)
+  @Post('change-password')
+  async changePassword(
+    @CurrentUser() user: AuthUser,
+    @Body(new ZodValidationPipe(changePasswordSchema)) dto: ChangePasswordDto,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    return this.respond(res, await this.auth.changePassword(user.id, dto)); // new cookie and token
+  }
+
+  @HttpCode(204)
+  @Post('logout-all')
+  async logoutAll(
+    @CurrentUser() user: AuthUser,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<void> {
+    await this.auth.logoutAll(user.id);
     this.clearRefreshCookie(res);
   }
 

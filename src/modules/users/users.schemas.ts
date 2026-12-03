@@ -17,4 +17,9 @@ export const updateProfileSchema = z
     message: 'At least one field must be provided',
   });
 
+export const deleteAccountSchema = z
+  .object({ password: z.string().min(1).max(128) })
+  .strict();
+
 export type UpdateProfileDto = z.infer<typeof updateProfileSchema>;
+export type DeleteAccountDto = z.infer<typeof deleteAccountSchema>;

@@ -1,10 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as argon2 from 'argon2';
 import type { Env } from '../../config/env.js';
 import { UsersRepository, type PublicUser } from '../users/users.repository.js';
-import type { LoginDto, RegisterDto } from './auth.schemas.js';
+import type {
+  ChangePasswordDto,
+  LoginDto,
+  RegisterDto,
+} from './auth.schemas.js';
 import { RefreshTokensRepository } from './refresh-tokens.repository.js';
 import { TokensService } from './tokens.service.js';
 
@@ -118,5 +126,47 @@ export class AuthService {
       code: 'INVALID_SESSION',
       message: 'Session is not valid',
     });
+  }
+
+  async changePassword(
+    userId: string,
+    dto: ChangePasswordDto,
+  ): Promise<Session> {
+    const credentials = await this.users.findPasswordHash(userId);
+    if (!credentials) throw this.invalidSession();
+
+    if (!credentials.passwordHash) {
+      throw new BadRequestException({
+        code: 'NO_PASSWORD',
+        message: 'This account has no password',
+      });
+    }
+    // 400, not 401: a 401 would start a token refresh in the Angular interceptor
+    if (!(await argon2.verify(credentials.passwordHash, dto.currentPassword))) {
+      throw new BadRequestException({
+        code: 'WRONG_PASSWORD',
+        message: 'Current password is incorrect',
+      });
+    }
+    if (await argon2.verify(credentials.passwordHash, dto.newPassword)) {
+      throw new BadRequestException({
+        code: 'SAME_PASSWORD',
+        message: 'The new password must be different from the current one',
+      });
+    }
+
+    await this.users.updatePasswordHash(
+      userId,
+      await argon2.hash(dto.newPassword),
+    );
+    await this.refreshTokens.revokeAllForUser(userId); // every device must sign in again
+
+    const user = await this.users.findById(userId);
+    if (!user) throw this.invalidSession();
+    return this.issueSession(user); // this device stays signed in
+  }
+
+  async logoutAll(userId: string): Promise<void> {
+    await this.refreshTokens.revokeAllForUser(userId);
   }
 }
