@@ -25,6 +25,7 @@ import { ConfigModule } from '../config/config.module.js';
         const logger = new Logger('Database');
         const pool = new Pool({
           connectionString: config.get('DATABASE_URL', { infer: true }),
+          ssl: { rejectUnauthorized: false },
         });
         pool.on('error', (error) =>
           logger.error(`Idle client error: ${error.message}`),
